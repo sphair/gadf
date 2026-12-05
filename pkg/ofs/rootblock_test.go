@@ -50,6 +50,34 @@ func TestTimeToAmiga(t *testing.T) {
 			expectedMins: 0,
 			expectedTick: 0,
 		},
+		{
+			name:         "Positive UTC offset past local midnight",
+			time:         time.Date(2000, 1, 1, 0, 30, 0, 0, time.FixedZone("CET", 2*3600)),
+			expectedDays: 8035,
+			expectedMins: 30,
+			expectedTick: 0,
+		},
+		{
+			name:         "Negative UTC offset evening",
+			time:         time.Date(2000, 1, 1, 20, 15, 1, 500_000_000, time.FixedZone("PST", -8*3600)),
+			expectedDays: 8035,
+			expectedMins: 20*60 + 15,
+			expectedTick: 75,
+		},
+		{
+			name:         "Pre-epoch clamped to zero",
+			time:         time.Date(1970, 1, 1, 12, 0, 0, 0, time.UTC),
+			expectedDays: 0,
+			expectedMins: 0,
+			expectedTick: 0,
+		},
+		{
+			name:         "Zero time clamped to zero",
+			time:         time.Time{},
+			expectedDays: 0,
+			expectedMins: 0,
+			expectedTick: 0,
+		},
 	}
 
 	for _, tt := range tests {
