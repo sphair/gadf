@@ -51,16 +51,28 @@ func (b *Builder) SetMinimalBoot(minimal bool) {
 	b.minimalBoot = minimal
 }
 
-// ValidateFilename returns error if name contains : or / or exceeds 30 chars
+// ValidateFilename checks that name is a valid AmigaDOS OFS filename or volume label.
 func ValidateFilename(name string) error {
 	if len(name) == 0 {
 		return fmt.Errorf("filename cannot be empty")
 	}
-	if len(name) > adf.MaxFilenameLen {
-		return fmt.Errorf("filename too long: %d chars (max %d)", len(name), adf.MaxFilenameLen)
+	if name == "." || name == ".." {
+		return fmt.Errorf("filename cannot be %q", name)
 	}
-	if strings.ContainsAny(name, ":/") {
-		return fmt.Errorf("filename contains invalid characters (: or /): %s", name)
+	b, ok := adf.EncodeLatin1(name)
+	if !ok {
+		return fmt.Errorf("filename contains characters outside Amiga Latin-1: %s", name)
+	}
+	if len(b) > adf.MaxFilenameLen {
+		return fmt.Errorf("filename too long: %d chars (max %d)", len(b), adf.MaxFilenameLen)
+	}
+	for _, c := range b {
+		if c == ':' || c == '/' || c == '\\' {
+			return fmt.Errorf("filename contains invalid path character (%c): %s", c, name)
+		}
+		if c < 0x20 || (c >= 0x7F && c <= 0x9F) {
+			return fmt.Errorf("filename contains control character (0x%02X): %s", c, name)
+		}
 	}
 	return nil
 }
@@ -79,9 +91,13 @@ func normalizePath(path string) string {
 	return strings.Join(filtered, "/")
 }
 
-// canonicalPath returns the case-folded Amiga path key used for collision checks.
+// canonicalPath returns the OFS case-folded Amiga path key used for collision checks.
 func canonicalPath(path string) string {
-	return strings.ToUpper(normalizePath(path))
+	b := amigaBytes(normalizePath(path))
+	for i, c := range b {
+		b[i] = ofsUpperByte(c)
+	}
+	return string(b)
 }
 
 // joinAmigaPath joins path segments using '/' regardless of host OS.
@@ -315,27 +331,26 @@ func (b *Builder) resolveOrCreateDir(path string) (*DirBlock, string, error) {
 	return parentDir, currentActualPath, nil
 }
 
-// formatStartupCommand formats an executable filename for S/startup-sequence,
-// quoting and escaping AmigaDOS CLI metacharacters when needed.
-func formatStartupCommand(executableName string) string {
+// formatStartupCommand formats an executable filename for S/startup-sequence
+// as Amiga Latin-1 bytes, quoting and escaping AmigaDOS CLI metacharacters when needed.
+func formatStartupCommand(executableName string) []byte {
 	const amigaCLISpecial = " \";<>*?=+|&()[]#~'`"
+	raw := amigaBytes(executableName)
 	if !strings.ContainsAny(executableName, amigaCLISpecial) {
-		return executableName
+		return raw
 	}
-	var sb strings.Builder
-	sb.Grow(len(executableName) + 4)
-	sb.WriteByte('"')
-	for i := range len(executableName) {
-		switch c := executableName[i]; c {
+	out := make([]byte, 0, len(raw)+4)
+	out = append(out, '"')
+	for _, c := range raw {
+		switch c {
 		case '*', '"':
-			sb.WriteByte('*')
-			sb.WriteByte(c)
+			out = append(out, '*', c)
 		default:
-			sb.WriteByte(c)
+			out = append(out, c)
 		}
 	}
-	sb.WriteByte('"')
-	return sb.String()
+	out = append(out, '"')
+	return out
 }
 
 // CreateStartupSequence creates the S/startup-sequence file
@@ -347,8 +362,8 @@ func (b *Builder) CreateStartupSequence(executableName string) error {
 		return err
 	}
 
-	content := formatStartupCommand(executableName) + "\n"
-	return b.AddFile("S", "startup-sequence", []byte(content))
+	content := append(formatStartupCommand(executableName), '\n')
+	return b.AddFile("S", "startup-sequence", content)
 }
 
 // AddDirectory adds all files from a directory recursively.

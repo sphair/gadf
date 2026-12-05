@@ -323,6 +323,34 @@ func TestCreateStartupSequenceQuoting(t *testing.T) {
 	}
 }
 
+func TestValidateFilenameAndLatin1Storage(t *testing.T) {
+	// Valid 30-character Latin-1 name (UTF-8 byte length > 30, Amiga Latin-1 length == 30)
+	thirtyAccented := "éééééééééééééééééééééééééééééé"
+	if err := ValidateFilename(thirtyAccented); err != nil {
+		t.Fatalf("expected 30 Latin-1 chars to be valid, got: %v", err)
+	}
+
+	invalidNames := []string{
+		"",
+		".",
+		"..",
+		"a/b",
+		"a:b",
+		"a\\b",
+		"bad\x00name",
+		"bad\x1fname",
+		"bad\x7fname",
+		"bad\u0085name",
+		"emoji😀",
+		thirtyAccented + "a",
+	}
+	for _, name := range invalidNames {
+		if err := ValidateFilename(name); err == nil {
+			t.Errorf("ValidateFilename(%q) succeeded, expected error", name)
+		}
+	}
+}
+
 func containsString(items []string, target string) bool {
 	return slices.Contains(items, target)
 }

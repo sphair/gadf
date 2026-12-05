@@ -44,4 +44,11 @@ func TestPutBStr(t *testing.T) {
 	if got := string(block[BlockSize-80 : BlockSize-74]); got != "\x05AtEnd" {
 		t.Errorf("BCPL string at negative index = %q, want %q", got, "\x05AtEnd")
 	}
+
+	// Non-ASCII Latin-1 characters should be encoded as single ISO-8859-1 bytes, not UTF-8
+	PutBStr(block, 20, 30, "café")
+	wantLatin1 := "\x04caf\xe9"
+	if got := string(block[80:85]); got != wantLatin1 {
+		t.Errorf("Latin-1 BCPL string = %x, want %x", got, wantLatin1)
+	}
 }

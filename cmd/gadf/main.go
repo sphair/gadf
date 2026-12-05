@@ -114,9 +114,9 @@ func main() {
 		volumeLabel = base
 	}
 
-	if len(volumeLabel) > 30 {
-		volumeLabel = volumeLabel[:30]
-		fmt.Printf("Warning: volume label truncated to 30 characters: %s\n", volumeLabel)
+	if runes := []rune(volumeLabel); len(runes) > adf.MaxFilenameLen {
+		volumeLabel = string(runes[:adf.MaxFilenameLen])
+		fmt.Printf("Warning: volume label truncated to %d characters: %s\n", adf.MaxFilenameLen, volumeLabel)
 	}
 
 	if err := ofs.ValidateFilename(volumeLabel); err != nil {
