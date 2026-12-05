@@ -277,6 +277,52 @@ func TestCaseInsensitiveDirectoryReuseAndCollisions(t *testing.T) {
 	})
 }
 
+func TestCreateStartupSequenceQuoting(t *testing.T) {
+	tests := []struct {
+		name     string
+		execName string
+		want     string
+	}{
+		{"plain executable", "demo.exe", "demo.exe\n"},
+		{"with spaces", "My Demo.exe", "\"My Demo.exe\"\n"},
+		{"with semicolon and redirection", "run;me>out", "\"run;me>out\"\n"},
+		{"with quotes and asterisk", "a\"b*c", "\"a*\"b**c\"\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBuilder("TestDisk")
+			if err := b.Build(); err != nil {
+				t.Fatalf("Build failed: %v", err)
+			}
+			if err := b.CreateStartupSequence(tt.execName); err != nil {
+				t.Fatalf("CreateStartupSequence(%q) failed: %v", tt.execName, err)
+			}
+			if err := b.Finalize(); err != nil {
+				t.Fatalf("Finalize failed: %v", err)
+			}
+
+			sDir := b.directories["S"]
+			if sDir == nil {
+				t.Fatal("expected S directory")
+			}
+			sDirBlock := readDiskBlock(t, b.disk, sDir.BlockNum)
+			fhBlockNum := adf.GetLong(sDirBlock, adf.OffsetHashTable+HashName("startup-sequence"))
+			if fhBlockNum == 0 {
+				t.Fatal("startup-sequence header block not found")
+			}
+			fhBlock := readDiskBlock(t, b.disk, fhBlockNum)
+			firstData := adf.GetLong(fhBlock, adf.OffsetFirstDataLong)
+			dataBlock := readDiskBlock(t, b.disk, firstData)
+			dataSize := adf.GetLong(dataBlock, adf.OffsetHashTableSize)
+			got := string(dataBlock[24 : 24+dataSize])
+			if got != tt.want {
+				t.Fatalf("startup-sequence content = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func containsString(items []string, target string) bool {
 	return slices.Contains(items, target)
 }

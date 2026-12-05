@@ -315,13 +315,39 @@ func (b *Builder) resolveOrCreateDir(path string) (*DirBlock, string, error) {
 	return parentDir, currentActualPath, nil
 }
 
+// formatStartupCommand formats an executable filename for S/startup-sequence,
+// quoting and escaping AmigaDOS CLI metacharacters when needed.
+func formatStartupCommand(executableName string) string {
+	const amigaCLISpecial = " \";<>*?=+|&()[]#~'`"
+	if !strings.ContainsAny(executableName, amigaCLISpecial) {
+		return executableName
+	}
+	var sb strings.Builder
+	sb.Grow(len(executableName) + 4)
+	sb.WriteByte('"')
+	for i := range len(executableName) {
+		switch c := executableName[i]; c {
+		case '*', '"':
+			sb.WriteByte('*')
+			sb.WriteByte(c)
+		default:
+			sb.WriteByte(c)
+		}
+	}
+	sb.WriteByte('"')
+	return sb.String()
+}
+
 // CreateStartupSequence creates the S/startup-sequence file
 func (b *Builder) CreateStartupSequence(executableName string) error {
+	if err := ValidateFilename(executableName); err != nil {
+		return err
+	}
 	if _, err := b.getOrCreateDir("S"); err != nil {
 		return err
 	}
 
-	content := executableName + "\n"
+	content := formatStartupCommand(executableName) + "\n"
 	return b.AddFile("S", "startup-sequence", []byte(content))
 }
 
