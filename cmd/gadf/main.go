@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -201,35 +202,38 @@ func main() {
 	fmt.Printf("\nSuccess! %d blocks used (%d%% of total %d, %d free)\n\n", usedBlocks, usedPercent, totalBlocks, freeBlocks)
 
 	fmt.Println("ADF structure:")
+	fmt.Print(formatADFStructure(builder.GetDirectories(), builder.GetFileList()))
+}
 
-	dirs := builder.GetDirectories()
-	files := builder.GetFileList()
-
+func formatADFStructure(dirs, files []string) string {
 	filesByDir := make(map[string][]string)
 	rootFiles := []string{}
 
 	for _, file := range files {
-		dir := filepath.Dir(file)
+		dir := path.Dir(file)
 		if dir == "." {
-			rootFiles = append(rootFiles, filepath.Base(file))
+			rootFiles = append(rootFiles, path.Base(file))
 		} else {
-			filesByDir[dir] = append(filesByDir[dir], filepath.Base(file))
+			filesByDir[dir] = append(filesByDir[dir], path.Base(file))
 		}
 	}
 
-	slices.Sort(dirs)
+	sortedDirs := slices.Clone(dirs)
+	slices.Sort(sortedDirs)
 	slices.Sort(rootFiles)
 
+	var sb strings.Builder
 	for _, file := range rootFiles {
-		fmt.Printf("  %s\n", file)
+		fmt.Fprintf(&sb, "  %s\n", file)
 	}
 
-	for _, dir := range dirs {
-		fmt.Printf("  %s/\n", dir)
-		dirFiles := filesByDir[dir]
+	for _, dir := range sortedDirs {
+		fmt.Fprintf(&sb, "  %s/\n", dir)
+		dirFiles := slices.Clone(filesByDir[dir])
 		slices.Sort(dirFiles)
 		for _, file := range dirFiles {
-			fmt.Printf("    %s\n", file)
+			fmt.Fprintf(&sb, "    %s\n", file)
 		}
 	}
+	return sb.String()
 }

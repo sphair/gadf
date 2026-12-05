@@ -351,6 +351,40 @@ func TestValidateFilenameAndLatin1Storage(t *testing.T) {
 	}
 }
 
+func TestGetFileListAndGetDirectoriesSortedAndCloned(t *testing.T) {
+	b := NewBuilder("TestDisk")
+	if err := b.Build(); err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+
+	for _, item := range []struct{ dir, name string }{
+		{"zdir", "b.txt"},
+		{"adir/sub", "c.txt"},
+		{"", "zroot.txt"},
+		{"", "aroot.txt"},
+	} {
+		if err := b.AddFile(item.dir, item.name, []byte("x")); err != nil {
+			t.Fatalf("AddFile(%q, %q) failed: %v", item.dir, item.name, err)
+		}
+	}
+
+	files := b.GetFileList()
+	wantFiles := []string{"adir/sub/c.txt", "aroot.txt", "zdir/b.txt", "zroot.txt"}
+	if !slices.Equal(files, wantFiles) {
+		t.Fatalf("GetFileList() = %v, want %v", files, wantFiles)
+	}
+	files[0] = "mutated"
+	if b.GetFileList()[0] == "mutated" {
+		t.Fatal("mutating GetFileList() slice mutated Builder internal state")
+	}
+
+	dirs := b.GetDirectories()
+	wantDirs := []string{"adir", "adir/sub", "zdir"}
+	if !slices.Equal(dirs, wantDirs) {
+		t.Fatalf("GetDirectories() = %v, want %v", dirs, wantDirs)
+	}
+}
+
 func containsString(items []string, target string) bool {
 	return slices.Contains(items, target)
 }

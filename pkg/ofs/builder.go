@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sphair/gadf/pkg/adf"
@@ -467,7 +468,9 @@ func (b *Builder) GetFreeBlocks() int {
 
 // GetFileList returns a sorted list of all files on the disk
 func (b *Builder) GetFileList() []string {
-	return b.files
+	files := slices.Clone(b.files)
+	slices.Sort(files)
+	return files
 }
 
 // GetDirectories returns a sorted list of all directories on the disk
@@ -476,5 +479,6 @@ func (b *Builder) GetDirectories() []string {
 	for dir := range b.directories {
 		dirs = append(dirs, dir)
 	}
+	slices.Sort(dirs)
 	return dirs
 }
