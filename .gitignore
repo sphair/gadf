@@ -3,10 +3,12 @@
 
 # Build output
 /gadf
+/gadf.exe
 /build/
 /dist/
+*.zip
+*.exe
+*.md
 
 # gadf writes ADFs to the current directory by default
 *.adf
-
-FUTURE.md
