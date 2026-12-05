@@ -252,6 +252,12 @@ func (b *Builder) getOrCreateDir(path string) (*DirBlock, error) {
 			return nil, fmt.Errorf("failed to write directory block for %s: %w", currentPath, err)
 		}
 
+		if parentDir != nil {
+			if err := parentDir.WriteBlock(b.disk); err != nil {
+				return nil, fmt.Errorf("failed to update parent directory for %s: %w", currentPath, err)
+			}
+		}
+
 		b.directories[currentPath] = dir
 		parentDir = dir
 		parentBlock = dir.BlockNum

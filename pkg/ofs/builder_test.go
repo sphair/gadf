@@ -44,6 +44,58 @@ func TestGetOrCreateDirCreatesHierarchy(t *testing.T) {
 	if dir.Parent != parent.BlockNum {
 		t.Fatalf("child parent block = %d, want %d", dir.Parent, parent.BlockNum)
 	}
+
+	// Verify parent directory blocks were actually updated on disk
+	topBlock := readDiskBlock(t, b.disk, top.BlockNum)
+	if got := adf.GetLong(topBlock, adf.OffsetHashTable+HashName("bar")); got != parent.BlockNum {
+		t.Fatalf("on-disk foo hash entry for bar = %d, want %d", got, parent.BlockNum)
+	}
+	if got := adf.GetLong(topBlock, adf.OffsetChecksum); got != adf.CalculateChecksum(topBlock, adf.OffsetChecksum) {
+		t.Fatalf("on-disk foo checksum mismatch")
+	}
+
+	parentBlock := readDiskBlock(t, b.disk, parent.BlockNum)
+	if got := adf.GetLong(parentBlock, adf.OffsetHashTable+HashName("baz")); got != dir.BlockNum {
+		t.Fatalf("on-disk foo/bar hash entry for baz = %d, want %d", got, dir.BlockNum)
+	}
+	if got := adf.GetLong(parentBlock, adf.OffsetChecksum); got != adf.CalculateChecksum(parentBlock, adf.OffsetChecksum) {
+		t.Fatalf("on-disk foo/bar checksum mismatch")
+	}
+}
+
+func TestSubdirectoryPersistedAfterEarlierSiblingFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	source := filepath.Join(tmpDir, "data")
+	if err := os.MkdirAll(filepath.Join(source, "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "a.txt"), []byte("first"), 0o644); err != nil {
+		t.Fatalf("write a.txt failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "sub", "nested.txt"), []byte("nested"), 0o644); err != nil {
+		t.Fatalf("write nested.txt failed: %v", err)
+	}
+
+	b := NewBuilder("TestDisk")
+	if err := b.Build(); err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	if _, err := b.AddDirectory(source, "data", false); err != nil {
+		t.Fatalf("AddDirectory failed: %v", err)
+	}
+	if err := b.Finalize(); err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+
+	dataDir := b.directories["data"]
+	subDir := b.directories["data/sub"]
+	if dataDir == nil || subDir == nil {
+		t.Fatalf("expected data and data/sub directories to exist")
+	}
+
+	if !hashChainContainsBlock(t, b.disk, dataDir.BlockNum, HashName("sub"), subDir.BlockNum) {
+		t.Fatalf("on-disk data directory does not link to sub block %d", subDir.BlockNum)
+	}
 }
 
 func TestAddDirectoryPreservesStructure(t *testing.T) {
@@ -141,4 +193,27 @@ func TestAddFileEmptyDoesNotAllocateDataBlocks(t *testing.T) {
 
 func containsString(items []string, target string) bool {
 	return slices.Contains(items, target)
+}
+
+func readDiskBlock(t *testing.T, disk *adf.Disk, blockNum uint32) []byte {
+	t.Helper()
+	if blockNum >= adf.TotalBlocks {
+		t.Fatalf("block %d out of range", blockNum)
+	}
+	offset := int(blockNum) * adf.BlockSize
+	return disk.Data[offset : offset+adf.BlockSize]
+}
+
+func hashChainContainsBlock(t *testing.T, disk *adf.Disk, dirBlockNum uint32, hashIdx int, targetBlock uint32) bool {
+	t.Helper()
+	dirBlock := readDiskBlock(t, disk, dirBlockNum)
+	curr := adf.GetLong(dirBlock, adf.OffsetHashTable+hashIdx)
+	for steps := 0; curr != 0 && steps < adf.TotalBlocks; steps++ {
+		if curr == targetBlock {
+			return true
+		}
+		entryBlock := readDiskBlock(t, disk, curr)
+		curr = adf.GetLong(entryBlock, adf.OffsetNextHash)
+	}
+	return false
 }
