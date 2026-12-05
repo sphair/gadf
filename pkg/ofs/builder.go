@@ -10,6 +10,12 @@ import (
 	"github.com/sphair/gadf/pkg/adf"
 )
 
+// entryInfo tracks an allocated filesystem entry for case-insensitive lookup and collision detection.
+type entryInfo struct {
+	actualPath string
+	isDir      bool
+}
+
 // Builder creates bootable ADF disk images
 type Builder struct {
 	disk        *adf.Disk
@@ -19,7 +25,10 @@ type Builder struct {
 	minimalBoot bool // Use minimal bootblock (no expansion.library)
 
 	// Track directories we've created (normalized paths using '/' separators)
-	directories map[string]*DirBlock // path -> DirBlock
+	directories map[string]*DirBlock // actual path -> DirBlock
+
+	// Case-insensitive index of all files and directories (canonical path -> entryInfo)
+	entries map[string]entryInfo
 
 	// Track all files added (full path on disk)
 	files []string
@@ -33,6 +42,7 @@ func NewBuilder(label string) *Builder {
 		label:       label,
 		minimalBoot: false,
 		directories: make(map[string]*DirBlock),
+		entries:     make(map[string]entryInfo),
 		files:       []string{},
 	}
 }
@@ -67,6 +77,11 @@ func normalizePath(path string) string {
 		}
 	}
 	return strings.Join(filtered, "/")
+}
+
+// canonicalPath returns the case-folded Amiga path key used for collision checks.
+func canonicalPath(path string) string {
+	return strings.ToUpper(normalizePath(path))
 }
 
 // joinAmigaPath joins path segments using '/' regardless of host OS.
@@ -132,18 +147,29 @@ func (b *Builder) AddFile(dirPath, name string, data []byte) error {
 
 	dirPath = normalizePath(dirPath)
 
+	// Check for collisions at destination before creating directories or allocating blocks
+	targetCanonPath := canonicalPath(joinAmigaPath(dirPath, name))
+	if existing, exists := b.entries[targetCanonPath]; exists {
+		if existing.isDir {
+			return fmt.Errorf("cannot add file %q: conflicts with existing directory %q", name, existing.actualPath)
+		}
+		return fmt.Errorf("duplicate file %q: conflicts with existing file %q", name, existing.actualPath)
+	}
+
 	var parentBlock uint32
 	var parentDir *DirBlock
+	actualDirPath := ""
 
 	if dirPath == "" {
 		parentBlock = adf.RootBlock
 	} else {
-		dir, err := b.getOrCreateDir(dirPath)
+		dir, resolvedPath, err := b.resolveOrCreateDir(dirPath)
 		if err != nil {
 			return err
 		}
 		parentBlock = dir.BlockNum
 		parentDir = dir
+		actualDirPath = resolvedPath
 	}
 
 	var chunks [][]byte
@@ -188,15 +214,13 @@ func (b *Builder) AddFile(dirPath, name string, data []byte) error {
 	// Parent directory must be rewritten (root block is written in Finalize)
 	if parentDir != nil {
 		if err := parentDir.WriteBlock(b.disk); err != nil {
-			return fmt.Errorf("failed to update directory %s: %w", dirPath, err)
+			return fmt.Errorf("failed to update directory %s: %w", actualDirPath, err)
 		}
 	}
 
-	if dirPath == "" {
-		b.files = append(b.files, name)
-	} else {
-		b.files = append(b.files, joinAmigaPath(dirPath, name))
-	}
+	fullActualPath := joinAmigaPath(actualDirPath, name)
+	b.entries[targetCanonPath] = entryInfo{actualPath: fullActualPath, isDir: false}
+	b.files = append(b.files, fullActualPath)
 
 	return nil
 }
@@ -213,57 +237,82 @@ func (b *Builder) AddFileFromDisk(dirPath, diskPath string) error {
 
 // getOrCreateDir gets or creates a directory at the specified path
 func (b *Builder) getOrCreateDir(path string) (*DirBlock, error) {
+	dir, _, err := b.resolveOrCreateDir(path)
+	return dir, err
+}
+
+// resolveOrCreateDir gets or creates a directory case-insensitively and returns its DirBlock and actual path.
+func (b *Builder) resolveOrCreateDir(path string) (*DirBlock, string, error) {
 	normPath := normalizePath(path)
 	if normPath == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 
-	if dir, ok := b.directories[normPath]; ok {
-		return dir, nil
+	canonFull := canonicalPath(normPath)
+	if existing, ok := b.entries[canonFull]; ok {
+		if !existing.isDir {
+			return nil, "", fmt.Errorf("cannot create directory %q: conflicts with existing file %q", normPath, existing.actualPath)
+		}
+		return b.directories[existing.actualPath], existing.actualPath, nil
 	}
 
 	parts := strings.Split(normPath, "/")
-	var parentDir *DirBlock
-	parentBlock := uint32(adf.RootBlock)
-	currentPath := ""
 
+	// Validate all path components and check file collisions before allocating blocks
+	checkCanon := ""
 	for _, part := range parts {
 		if err := ValidateFilename(part); err != nil {
-			return nil, fmt.Errorf("invalid directory name: %w", err)
+			return nil, "", fmt.Errorf("invalid directory name: %w", err)
 		}
+		checkCanon = canonicalPath(joinAmigaPath(checkCanon, part))
+		if existing, ok := b.entries[checkCanon]; ok && !existing.isDir {
+			return nil, "", fmt.Errorf("cannot create directory %q: conflicts with existing file %q", part, existing.actualPath)
+		}
+	}
 
-		currentPath = joinAmigaPath(currentPath, part)
+	var parentDir *DirBlock
+	parentBlock := uint32(adf.RootBlock)
+	currentActualPath := ""
+	currentCanonPath := ""
 
-		if dir, ok := b.directories[currentPath]; ok {
+	for _, part := range parts {
+		currentCanonPath = canonicalPath(joinAmigaPath(currentCanonPath, part))
+
+		if existing, ok := b.entries[currentCanonPath]; ok {
+			currentActualPath = existing.actualPath
+			dir := b.directories[currentActualPath]
 			parentDir = dir
 			parentBlock = dir.BlockNum
 			continue
 		}
 
+		currentActualPath = joinAmigaPath(currentActualPath, part)
+
 		blockNum := b.bitmap.AllocateNext()
 		if blockNum < 0 {
-			return nil, fmt.Errorf("disk full: cannot allocate directory block for %s", currentPath)
+			return nil, "", fmt.Errorf("disk full: cannot allocate directory block for %s", currentActualPath)
 		}
 
 		dir := NewDirBlock(uint32(blockNum), parentBlock, part)
 		dir.HashChain = b.addHashEntry(parentDir, part, uint32(blockNum))
 
 		if err := dir.WriteBlock(b.disk); err != nil {
-			return nil, fmt.Errorf("failed to write directory block for %s: %w", currentPath, err)
+			return nil, "", fmt.Errorf("failed to write directory block for %s: %w", currentActualPath, err)
 		}
 
 		if parentDir != nil {
 			if err := parentDir.WriteBlock(b.disk); err != nil {
-				return nil, fmt.Errorf("failed to update parent directory for %s: %w", currentPath, err)
+				return nil, "", fmt.Errorf("failed to update parent directory for %s: %w", currentActualPath, err)
 			}
 		}
 
-		b.directories[currentPath] = dir
+		b.directories[currentActualPath] = dir
+		b.entries[currentCanonPath] = entryInfo{actualPath: currentActualPath, isDir: true}
 		parentDir = dir
 		parentBlock = dir.BlockNum
 	}
 
-	return b.directories[normPath], nil
+	return parentDir, currentActualPath, nil
 }
 
 // CreateStartupSequence creates the S/startup-sequence file

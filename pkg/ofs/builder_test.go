@@ -191,6 +191,92 @@ func TestAddFileEmptyDoesNotAllocateDataBlocks(t *testing.T) {
 	}
 }
 
+func TestCaseInsensitiveDirectoryReuseAndCollisions(t *testing.T) {
+	t.Run("reuses lowercase s directory for startup-sequence", func(t *testing.T) {
+		b := NewBuilder("TestDisk")
+		if err := b.Build(); err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+
+		if err := b.AddFile("s", "user-startup", []byte("echo hi\n")); err != nil {
+			t.Fatalf("AddFile to s failed: %v", err)
+		}
+		if err := b.CreateStartupSequence("demo.exe"); err != nil {
+			t.Fatalf("CreateStartupSequence failed: %v", err)
+		}
+		if err := b.Finalize(); err != nil {
+			t.Fatalf("Finalize failed: %v", err)
+		}
+
+		if len(b.directories) != 1 {
+			t.Fatalf("expected 1 directory (reused s), got %d: %v", len(b.directories), b.GetDirectories())
+		}
+		sDir := b.directories["s"]
+		if sDir == nil {
+			t.Fatal("expected directory 's' to exist")
+		}
+		if !containsString(b.GetFileList(), "s/startup-sequence") {
+			t.Fatalf("expected s/startup-sequence in file list, got %v", b.GetFileList())
+		}
+
+		// Root hash slot for "S" must have a single directory entry (no chained duplicate)
+		sDirBlock := readDiskBlock(t, b.disk, sDir.BlockNum)
+		if next := adf.GetLong(sDirBlock, adf.OffsetNextHash); next != 0 {
+			t.Fatalf("expected single S directory in root hash chain, got next_hash = %d", next)
+		}
+	})
+
+	t.Run("rejects case-insensitive duplicate files without leaking blocks", func(t *testing.T) {
+		b := NewBuilder("TestDisk")
+		if err := b.Build(); err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+
+		if err := b.AddFile("Data", "readme.txt", []byte("one")); err != nil {
+			t.Fatalf("first AddFile failed: %v", err)
+		}
+		freeBefore := b.GetFreeBlocks()
+
+		if err := b.AddFile("data", "README.TXT", []byte("two")); err == nil {
+			t.Fatal("expected case-insensitive duplicate file to fail")
+		}
+		if got := b.GetFreeBlocks(); got != freeBefore {
+			t.Fatalf("free blocks changed on failed duplicate AddFile: got %d, want %d", got, freeBefore)
+		}
+	})
+
+	t.Run("rejects file and directory name collisions", func(t *testing.T) {
+		b := NewBuilder("TestDisk")
+		if err := b.Build(); err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+
+		// Executable named "s" collides with S/startup-sequence directory
+		if err := b.AddFile("", "s", []byte("exe")); err != nil {
+			t.Fatalf("AddFile('s') failed: %v", err)
+		}
+		freeBefore := b.GetFreeBlocks()
+		if err := b.CreateStartupSequence("s"); err == nil {
+			t.Fatal("expected CreateStartupSequence to fail when root file 's' already exists")
+		}
+		if got := b.GetFreeBlocks(); got != freeBefore {
+			t.Fatalf("free blocks changed on failed CreateStartupSequence: got %d, want %d", got, freeBefore)
+		}
+
+		// Adding a file with the same name as an existing directory must also fail
+		if _, err := b.getOrCreateDir("Assets"); err != nil {
+			t.Fatalf("getOrCreateDir('Assets') failed: %v", err)
+		}
+		freeBefore = b.GetFreeBlocks()
+		if err := b.AddFile("", "assets", []byte("conflict")); err == nil {
+			t.Fatal("expected AddFile('assets') to fail when directory 'Assets' exists")
+		}
+		if got := b.GetFreeBlocks(); got != freeBefore {
+			t.Fatalf("free blocks changed on failed file-vs-dir AddFile: got %d, want %d", got, freeBefore)
+		}
+	})
+}
+
 func containsString(items []string, target string) bool {
 	return slices.Contains(items, target)
 }
