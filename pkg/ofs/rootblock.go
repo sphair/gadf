@@ -39,21 +39,22 @@ func (rb *RootBlock) AddHashEntry(name string, blockNum uint32) uint32 {
 	return previous
 }
 
-// timeToAmiga converts a Go time to Amiga timestamp format
-// Amiga uses days since Jan 1, 1978, minutes past midnight, and ticks (1/50 sec)
+// timeToAmiga converts a Go time to Amiga wall-clock timestamp format.
+// Amiga uses days since Jan 1, 1978, minutes past midnight, and ticks (1/50 sec).
+// Timestamps earlier than the Amiga epoch are clamped to zero.
 func timeToAmiga(t time.Time) (days, mins, ticks uint32) {
-	// Amiga epoch: January 1, 1978
+	const secondsPerDay = 86400
 	amigaEpoch := time.Date(1978, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	// Calculate days since Amiga epoch
-	duration := t.Sub(amigaEpoch)
-	days = uint32(duration.Hours() / 24)
+	year, month, day := t.Date()
+	wallDayUTC := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	if wallDayUTC.Before(amigaEpoch) {
+		return 0, 0, 0
+	}
 
-	// Calculate minutes past midnight
+	days = uint32((wallDayUTC.Unix() - amigaEpoch.Unix()) / secondsPerDay)
 	mins = uint32(t.Hour()*60 + t.Minute())
-
-	// Calculate ticks (1/50 second)
-	ticks = uint32(t.Second() * 50)
+	ticks = uint32(t.Second()*50 + t.Nanosecond()/20_000_000)
 
 	return
 }

@@ -44,4 +44,20 @@ func TestPutBStr(t *testing.T) {
 	if got := string(block[BlockSize-80 : BlockSize-74]); got != "\x05AtEnd" {
 		t.Errorf("BCPL string at negative index = %q, want %q", got, "\x05AtEnd")
 	}
+
+	// Non-ASCII Latin-1 characters should be encoded as single ISO-8859-1 bytes, not UTF-8
+	PutBStr(block, 20, 30, "café")
+	wantLatin1 := "\x04caf\xe9"
+	if got := string(block[80:85]); got != wantLatin1 {
+		t.Errorf("Latin-1 BCPL string = %x, want %x", got, wantLatin1)
+	}
+
+	// Overwriting a longer string with a shorter one must zero trailing bytes up to maxLen
+	PutBStr(block, 30, 10, "LongerName")
+	PutBStr(block, 30, 10, "Hi")
+	for i := 120 + 1 + 2; i < 120+1+10; i++ {
+		if block[i] != 0 {
+			t.Errorf("trailing byte at %d = 0x%02X, want 0x00", i, block[i])
+		}
+	}
 }

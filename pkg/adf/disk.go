@@ -28,11 +28,13 @@ func (d *Disk) WriteBlock(blockNum int, data []byte) error {
 	return nil
 }
 
-// WriteBootBlock writes data to the bootblock area (blocks 0-1, 1024 bytes)
+// WriteBootBlock writes data to the bootblock area (blocks 0-1, 1024 bytes),
+// zeroing any trailing bytes up to BootBlockSize.
 func (d *Disk) WriteBootBlock(data []byte) error {
-	if len(data) > BlockSize*2 {
-		return fmt.Errorf("bootblock data too large: %d bytes (max 1024)", len(data))
+	if len(data) > BootBlockSize {
+		return fmt.Errorf("bootblock data too large: %d bytes (max %d)", len(data), BootBlockSize)
 	}
+	clear(d.Data[:BootBlockSize])
 	copy(d.Data[0:], data)
 	return nil
 }

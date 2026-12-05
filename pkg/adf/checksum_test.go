@@ -61,7 +61,7 @@ func TestBootChecksumKnownValue(t *testing.T) {
 	PutLong(bootblock, BootOffsetRootPtr, RootBlock)
 
 	bootCode := []byte{
-		0x43, 0xFA, 0x00, 0x12, // lea dos(pc),a1
+		0x43, 0xFA, 0x00, 0x18, // lea dos(pc),a1
 		0x4E, 0xAE, 0xFF, 0xA0, // jsr FindResident
 		0x4A, 0x80, // tst.l d0
 		0x67, 0x0A, // beq.b error
@@ -77,14 +77,46 @@ func TestBootChecksumKnownValue(t *testing.T) {
 
 	SetBootChecksum(bootblock)
 
+	// Exact OFS bootblock checksum for DOS\0 + root=880 + KS 1.3 38-byte bootcode
+	const wantChecksum uint32 = 0xD2A50F19
 	checksum := GetLong(bootblock, BootOffsetChecksum)
-	if checksum == 0 {
-		t.Error("Boot checksum should not be zero for valid bootblock")
+	if checksum != wantChecksum {
+		t.Errorf("Boot checksum = 0x%08X, want 0x%08X", checksum, wantChecksum)
+	}
+
+	// Verify full 256-long ones'-complement sum equals 0xFFFFFFFF (Kickstart ROM check)
+	var romSum uint32
+	for i := range BootBlockSize / 4 {
+		next := romSum + GetLong(bootblock, i)
+		if next < romSum {
+			next++
+		}
+		romSum = next
+	}
+	if romSum != 0xFFFFFFFF {
+		t.Errorf("Kickstart ROM checksum check failed: ones'-complement sum = 0x%08X, want 0xFFFFFFFF", romSum)
 	}
 
 	SetBootChecksum(bootblock)
 	checksum2 := GetLong(bootblock, BootOffsetChecksum)
 	if checksum != checksum2 {
 		t.Errorf("Boot checksum not stable: first 0x%X, second 0x%X", checksum, checksum2)
+	}
+}
+
+func TestSetBlockChecksumNegativeIndex(t *testing.T) {
+	block := make([]byte, BlockSize)
+	for i := range BlockSize / 4 {
+		PutLong(block, i, uint32(i+1))
+	}
+
+	SetBlockChecksum(block, -1)
+
+	var sum uint32
+	for i := range BlockSize / 4 {
+		sum += GetLong(block, i)
+	}
+	if sum != 0 {
+		t.Errorf("Checksum with negative index failed: sum = 0x%X, want 0", sum)
 	}
 }

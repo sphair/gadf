@@ -61,7 +61,8 @@ func (db *DataBlock) WriteBlock(disk *adf.Disk) error {
 	return disk.WriteBlock(int(db.BlockNum), block)
 }
 
-// SplitFileData splits file data into OFS data block chunks
+// SplitFileData splits file data into OFS data block chunks.
+// Returns an empty slice when data is empty (empty OFS files allocate 0 data blocks).
 func SplitFileData(data []byte) [][]byte {
 	var chunks [][]byte
 	for i := 0; i < len(data); i += OFSDataSize {
@@ -69,10 +70,6 @@ func SplitFileData(data []byte) [][]byte {
 		chunk := make([]byte, end-i)
 		copy(chunk, data[i:end])
 		chunks = append(chunks, chunk)
-	}
-	// If empty file, still return one empty chunk
-	if len(chunks) == 0 {
-		chunks = append(chunks, []byte{})
 	}
 	return chunks
 }

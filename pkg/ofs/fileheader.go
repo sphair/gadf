@@ -1,6 +1,7 @@
 package ofs
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/sphair/gadf/pkg/adf"
@@ -48,9 +49,18 @@ func RequiredExtensionBlocks(numDataBlocks int) int {
 }
 
 // AssignDataBlocks distributes data block pointers across file header and extension blocks.
-// extBlockNums should have exactly RequiredExtensionBlocks(len(dataBlockNums)) entries.
+// extBlockNums must have at least RequiredExtensionBlocks(len(dataBlockNums)) entries.
 // Extension blocks are stored internally and written by WriteBlock.
-func (fh *FileHeader) AssignDataBlocks(dataBlockNums []uint32, extBlockNums []uint32) {
+func (fh *FileHeader) AssignDataBlocks(dataBlockNums []uint32, extBlockNums []uint32) error {
+	requiredExt := RequiredExtensionBlocks(len(dataBlockNums))
+	if len(extBlockNums) < requiredExt {
+		return fmt.Errorf("insufficient extension blocks: got %d, need %d", len(extBlockNums), requiredExt)
+	}
+
+	fh.DataBlocks = fh.DataBlocks[:0]
+	fh.extensions = nil
+	fh.Extension = 0
+
 	idx := 0
 
 	// Fill file header (first 72 data blocks)
@@ -60,7 +70,7 @@ func (fh *FileHeader) AssignDataBlocks(dataBlockNums []uint32, extBlockNums []ui
 	}
 
 	// Create extension blocks for the rest
-	for i := range extBlockNums {
+	for i := range requiredExt {
 		eb := NewExtensionBlock(extBlockNums[i], fh.BlockNum)
 		for j := 0; j < MaxDataBlocks && idx < len(dataBlockNums); j++ {
 			eb.AddDataBlock(dataBlockNums[idx])
@@ -76,23 +86,29 @@ func (fh *FileHeader) AssignDataBlocks(dataBlockNums []uint32, extBlockNums []ui
 			fh.extensions[i].Extension = fh.extensions[i+1].BlockNum
 		}
 	}
+	return nil
 }
 
 // CreateBlock creates the raw block data for the file header
 func (fh *FileHeader) CreateBlock() []byte {
 	block := make([]byte, adf.BlockSize)
 
+	headerBlocks := fh.DataBlocks
+	if len(headerBlocks) > MaxDataBlocks {
+		headerBlocks = headerBlocks[:MaxDataBlocks]
+	}
+
 	// Header
 	adf.PutLong(block, adf.OffsetBlockType, adf.TypeHeader)
 	adf.PutLong(block, adf.OffsetHeaderKey, fh.BlockNum)
-	adf.PutLong(block, adf.OffsetHighSeq, uint32(len(fh.DataBlocks)))
+	adf.PutLong(block, adf.OffsetHighSeq, uint32(len(headerBlocks)))
 	adf.PutLong(block, adf.OffsetHashTableSize, 0)
-	if len(fh.DataBlocks) > 0 {
-		adf.PutLong(block, adf.OffsetFirstDataLong, fh.DataBlocks[0])
+	if len(headerBlocks) > 0 {
+		adf.PutLong(block, adf.OffsetFirstDataLong, headerBlocks[0])
 	}
 
 	// Data block pointers (stored in reverse order)
-	for i, db := range fh.DataBlocks {
+	for i, db := range headerBlocks {
 		adf.PutLong(block, adf.OffsetFirstDataPtr-i, db)
 	}
 

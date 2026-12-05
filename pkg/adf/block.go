@@ -2,6 +2,7 @@ package adf
 
 import (
 	"encoding/binary"
+	"unicode/utf8"
 )
 
 const (
@@ -32,7 +33,23 @@ func PutLong(block []byte, index int, value uint32) {
 	binary.BigEndian.PutUint32(block[offset:offset+longSize], value)
 }
 
-// PutBStr writes a BCPL-style string (length byte + string data)
+// EncodeLatin1 converts a valid UTF-8 string into ISO-8859-1 (Amiga Latin-1) bytes.
+// Returns false if s contains invalid UTF-8 or runes outside U+0000..U+00FF.
+func EncodeLatin1(s string) ([]byte, bool) {
+	if !utf8.ValidString(s) {
+		return nil, false
+	}
+	out := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r > 0xFF {
+			return nil, false
+		}
+		out = append(out, byte(r))
+	}
+	return out, true
+}
+
+// PutBStr writes a BCPL-style string (length byte + Amiga Latin-1 string data)
 // at the given long index with a maximum length
 func PutBStr(block []byte, index int, maxLen int, s string) {
 	if index < 0 {
@@ -40,10 +57,26 @@ func PutBStr(block []byte, index int, maxLen int, s string) {
 	}
 	offset := index * longSize
 
-	if len(s) > maxLen {
-		s = s[:maxLen]
+	b, ok := EncodeLatin1(s)
+	if !ok {
+		b = make([]byte, 0, len(s))
+		for _, r := range s {
+			if r <= 0xFF && r != utf8.RuneError {
+				b = append(b, byte(r))
+			} else {
+				b = append(b, '?')
+			}
+		}
 	}
 
-	block[offset] = byte(len(s))
-	copy(block[offset+1:], []byte(s))
+	if len(b) > maxLen {
+		b = b[:maxLen]
+	}
+
+	block[offset] = byte(len(b))
+	copy(block[offset+1:], b)
+	end := min(offset+1+maxLen, len(block))
+	if offset+1+len(b) < end {
+		clear(block[offset+1+len(b) : end])
+	}
 }

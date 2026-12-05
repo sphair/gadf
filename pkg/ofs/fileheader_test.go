@@ -33,7 +33,9 @@ func TestAssignDataBlocksSmallFile(t *testing.T) {
 	fh := NewFileHeader(100, 880, "test", 1000)
 
 	dataBlocks := []uint32{200, 201, 202, 203, 204, 205, 206, 207, 208, 209}
-	fh.AssignDataBlocks(dataBlocks, nil)
+	if err := fh.AssignDataBlocks(dataBlocks, nil); err != nil {
+		t.Fatalf("AssignDataBlocks failed: %v", err)
+	}
 
 	if len(fh.extensions) != 0 {
 		t.Errorf("Expected 0 extension blocks, got %d", len(fh.extensions))
@@ -59,7 +61,9 @@ func TestAssignDataBlocksOneExtension(t *testing.T) {
 	}
 
 	extBlockNums := []uint32{150}
-	fh.AssignDataBlocks(dataBlocks, extBlockNums)
+	if err := fh.AssignDataBlocks(dataBlocks, extBlockNums); err != nil {
+		t.Fatalf("AssignDataBlocks failed: %v", err)
+	}
 
 	if len(fh.DataBlocks) != MaxDataBlocks {
 		t.Errorf("FileHeader.DataBlocks length = %d, want %d", len(fh.DataBlocks), MaxDataBlocks)
@@ -98,7 +102,9 @@ func TestAssignDataBlocksMultipleExtensions(t *testing.T) {
 	}
 
 	extBlockNums := []uint32{150, 151}
-	fh.AssignDataBlocks(dataBlocks, extBlockNums)
+	if err := fh.AssignDataBlocks(dataBlocks, extBlockNums); err != nil {
+		t.Fatalf("AssignDataBlocks failed: %v", err)
+	}
 
 	if fh.Extension != 150 {
 		t.Errorf("FileHeader.Extension = %d, want 150", fh.Extension)
@@ -129,5 +135,10 @@ func TestAssignDataBlocksMultipleExtensions(t *testing.T) {
 		if eb.HeaderKey != 100 {
 			t.Errorf("extensions[%d].HeaderKey = %d, want 100", i, eb.HeaderKey)
 		}
+	}
+
+	// Insufficient extension blocks must return an error rather than silently dropping blocks
+	if err := fh.AssignDataBlocks(dataBlocks, []uint32{150}); err == nil {
+		t.Error("expected error when extBlockNums is shorter than RequiredExtensionBlocks")
 	}
 }
