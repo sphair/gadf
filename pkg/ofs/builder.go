@@ -478,11 +478,43 @@ func (b *Builder) walkDirectory(sourcePath, destPath string, flatten bool, activ
 	return added, nil
 }
 
+// addHashEntry inserts blockNum into the parent hash bucket in ascending block-number order
+// per the AmigaDOS OFS specification, updating any predecessor block on disk and returning
+// the next_hash pointer to store in the new entry.
 func (b *Builder) addHashEntry(parentDir *DirBlock, name string, blockNum uint32) uint32 {
+	index := HashName(name)
+	var table *[HashTableSize]uint32
 	if parentDir != nil {
-		return parentDir.AddHashEntry(name, blockNum)
+		table = &parentDir.HashTable
+	} else {
+		table = &b.rootBlock.HashTable
 	}
-	return b.rootBlock.AddHashEntry(name, blockNum)
+
+	head := table[index]
+	if head == 0 || blockNum < head {
+		table[index] = blockNum
+		return head
+	}
+
+	curr := head
+	for range adf.TotalBlocks {
+		currOffset := int(curr) * adf.BlockSize
+		currBlock := b.disk.Data[currOffset : currOffset+adf.BlockSize]
+		next := adf.GetLong(currBlock, adf.OffsetNextHash)
+		if next == 0 || blockNum < next {
+			adf.PutLong(currBlock, adf.OffsetNextHash, blockNum)
+			adf.SetBlockChecksum(currBlock, adf.OffsetChecksum)
+			for _, dir := range b.directories {
+				if dir.BlockNum == curr {
+					dir.HashChain = blockNum
+					break
+				}
+			}
+			return next
+		}
+		curr = next
+	}
+	return 0
 }
 
 // GetFreeBlocks returns the number of free blocks remaining

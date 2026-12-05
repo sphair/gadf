@@ -455,6 +455,83 @@ func TestAddDirectoryEmptyAndSymlinks(t *testing.T) {
 	})
 }
 
+func TestHashChainsSortedByAscendingBlockNumber(t *testing.T) {
+	b := NewBuilder("TestDisk")
+	if err := b.Build(); err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+
+	// Find 4 distinct names that hash to the exact same OFS bucket
+	targetHash := HashName("S")
+	var colliding []string
+	for i := range 10000 {
+		candidate := filepath.Base(string(rune('a'+(i%26))) + string(rune('a'+((i/26)%26))) + string(rune('0'+((i/676)%10))))
+		if HashName(candidate) == targetHash {
+			colliding = append(colliding, candidate)
+			if len(colliding) == 4 {
+				break
+			}
+		}
+	}
+	if len(colliding) < 4 {
+		t.Fatalf("failed to generate colliding names, got %v", colliding)
+	}
+
+	// First entry is a directory; later entries are files; then mutate the first directory
+	// afterwards to ensure its cached HashChain stays intact when rewritten.
+	if _, err := b.getOrCreateDir(colliding[0]); err != nil {
+		t.Fatalf("getOrCreateDir failed: %v", err)
+	}
+	if err := b.AddFile("", colliding[1], []byte("one")); err != nil {
+		t.Fatalf("AddFile 1 failed: %v", err)
+	}
+	if err := b.AddFile("", colliding[2], []byte("two")); err != nil {
+		t.Fatalf("AddFile 2 failed: %v", err)
+	}
+	// Rewrite colliding[0] directory after it already has a next_hash successor
+	if err := b.AddFile(colliding[0], "inside.txt", []byte("inside")); err != nil {
+		t.Fatalf("AddFile inside dir failed: %v", err)
+	}
+
+	// Exhaust upper blocks (>= 880) so the 4th colliding entry wraps around to a lower block (< 880)
+	for blockNum := adf.RootBlock; blockNum < adf.TotalBlocks; blockNum++ {
+		b.bitmap.Allocate(blockNum)
+	}
+	if err := b.AddFile("", colliding[3], []byte("wrapped")); err != nil {
+		t.Fatalf("AddFile 3 (wrapped) failed: %v", err)
+	}
+	if err := b.Finalize(); err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+
+	root := readDiskBlock(t, b.disk, adf.RootBlock)
+	curr := adf.GetLong(root, adf.OffsetHashTable+targetHash)
+	var chain []uint32
+	for curr != 0 {
+		chain = append(chain, curr)
+		blk := readDiskBlock(t, b.disk, curr)
+		if got, want := adf.GetLong(blk, adf.OffsetChecksum), adf.CalculateChecksum(blk, adf.OffsetChecksum); got != want {
+			t.Fatalf("invalid checksum on chained block %d: got 0x%X, want 0x%X", curr, got, want)
+		}
+		curr = adf.GetLong(blk, adf.OffsetNextHash)
+		if len(chain) > 10 {
+			t.Fatalf("loop in hash chain: %v", chain)
+		}
+	}
+
+	if len(chain) != 4 {
+		t.Fatalf("hash chain length = %d (%v), want 4", len(chain), chain)
+	}
+	if chain[0] >= adf.RootBlock {
+		t.Fatalf("expected wrapped block (< %d) at head of chain, got %v", adf.RootBlock, chain)
+	}
+	for i := 1; i < len(chain); i++ {
+		if chain[i] <= chain[i-1] {
+			t.Fatalf("hash chain not strictly ascending: %v", chain)
+		}
+	}
+}
+
 func containsString(items []string, target string) bool {
 	return slices.Contains(items, target)
 }
