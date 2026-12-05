@@ -20,16 +20,24 @@ import (
 
 var version = "dev"
 
+func resolveVersion(ldflagsVersion, buildInfoVersion string) string {
+	v := ldflagsVersion
+	if v == "dev" && buildInfoVersion != "" && buildInfoVersion != "(devel)" {
+		v = buildInfoVersion
+	}
+	return strings.TrimPrefix(v, "v")
+}
+
 func versionString() string {
 	if version != "dev" {
-		return version
+		return resolveVersion(version, "")
 	}
 
-	info, ok := debug.ReadBuildInfo()
-	if ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		return info.Main.Version
+	buildInfoVersion := ""
+	if info, ok := debug.ReadBuildInfo(); ok {
+		buildInfoVersion = info.Main.Version
 	}
-	return version
+	return resolveVersion(version, buildInfoVersion)
 }
 
 func main() {
