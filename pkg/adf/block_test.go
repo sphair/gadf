@@ -51,4 +51,13 @@ func TestPutBStr(t *testing.T) {
 	if got := string(block[80:85]); got != wantLatin1 {
 		t.Errorf("Latin-1 BCPL string = %x, want %x", got, wantLatin1)
 	}
+
+	// Overwriting a longer string with a shorter one must zero trailing bytes up to maxLen
+	PutBStr(block, 30, 10, "LongerName")
+	PutBStr(block, 30, 10, "Hi")
+	for i := 120 + 1 + 2; i < 120+1+10; i++ {
+		if block[i] != 0 {
+			t.Errorf("trailing byte at %d = 0x%02X, want 0x00", i, block[i])
+		}
+	}
 }

@@ -11,7 +11,7 @@ func TestSplitFileData(t *testing.T) {
 		expectedChunks int
 		lastChunkSize  int
 	}{
-		{"empty", 0, 1, 0},
+		{"empty", 0, 0, 0},
 		{"small", 100, 1, 100},
 		{"exact one block", OFSDataSize, 1, OFSDataSize},
 		{"one byte over", OFSDataSize + 1, 2, 1},

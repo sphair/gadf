@@ -532,6 +532,40 @@ func TestHashChainsSortedByAscendingBlockNumber(t *testing.T) {
 	}
 }
 
+func TestBuilderPreconditionsAndDiskFullAtomicity(t *testing.T) {
+	uninit := NewBuilder("Valid")
+	if err := uninit.AddFile("", "a.txt", []byte("x")); err == nil {
+		t.Fatal("expected AddFile before Build() to return error")
+	}
+	if err := uninit.Finalize(); err == nil {
+		t.Fatal("expected Finalize before Build() to return error")
+	}
+
+	badLabel := NewBuilder("bad:label")
+	if err := badLabel.Build(); err == nil {
+		t.Fatal("expected Build() to reject invalid volume label")
+	}
+
+	// Disk-full check must happen before creating intermediate directories
+	b := NewBuilder("TestDisk")
+	if err := b.Build(); err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	// Leave only 2 free blocks, then attempt to add "a/b/file.bin" requiring 2 dirs + 1 header + 1 data = 4 blocks
+	for b.GetFreeBlocks() > 2 {
+		b.bitmap.AllocateNext()
+	}
+	if err := b.AddFile("a/b", "file.bin", []byte("hello")); err == nil {
+		t.Fatal("expected disk full error")
+	}
+	if len(b.directories) != 0 {
+		t.Fatalf("expected no partial directories on disk-full failure, got %v", b.GetDirectories())
+	}
+	if got := b.GetFreeBlocks(); got != 2 {
+		t.Fatalf("expected free blocks to remain 2, got %d", got)
+	}
+}
+
 func containsString(items []string, target string) bool {
 	return slices.Contains(items, target)
 }

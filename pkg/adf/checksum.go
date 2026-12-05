@@ -7,6 +7,9 @@ package adf
 func CalculateChecksum(block []byte, checksumIndex int) uint32 {
 	var sum uint32 = 0
 	numLongs := len(block) / 4
+	if checksumIndex < 0 {
+		checksumIndex = numLongs + checksumIndex
+	}
 
 	for i := range numLongs {
 		if i != checksumIndex {

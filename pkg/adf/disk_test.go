@@ -111,4 +111,13 @@ func TestWriteBootBlock(t *testing.T) {
 	if disk.Data[0] != 'D' || disk.Data[1] != 'O' || disk.Data[2] != 'S' {
 		t.Error("Bootblock not written at correct position")
 	}
+
+	// Writing a shorter bootblock after non-zero bytes must clear trailing bootblock bytes
+	disk.Data[500] = 0xFF
+	if err := disk.WriteBootBlock([]byte{'D', 'O', 'S', 0}); err != nil {
+		t.Fatalf("second WriteBootBlock failed: %v", err)
+	}
+	if disk.Data[500] != 0 {
+		t.Errorf("stale byte at bootblock[500] = 0x%02X, want 0x00", disk.Data[500])
+	}
 }

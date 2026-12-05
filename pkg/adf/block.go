@@ -75,4 +75,8 @@ func PutBStr(block []byte, index int, maxLen int, s string) {
 
 	block[offset] = byte(len(b))
 	copy(block[offset+1:], b)
+	end := min(offset+1+maxLen, len(block))
+	if offset+1+len(b) < end {
+		clear(block[offset+1+len(b) : end])
+	}
 }

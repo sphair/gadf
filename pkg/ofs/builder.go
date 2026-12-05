@@ -35,13 +35,13 @@ type Builder struct {
 	files []string
 }
 
-// NewBuilder creates a new ADF builder
+// NewBuilder creates a new ADF builder (defaults to minimal bootblock)
 func NewBuilder(label string) *Builder {
 	return &Builder{
 		disk:        adf.NewDisk(),
 		bitmap:      NewBitmap(),
 		label:       label,
-		minimalBoot: false,
+		minimalBoot: true,
 		directories: make(map[string]*DirBlock),
 		entries:     make(map[string]entryInfo),
 		files:       []string{},
@@ -116,6 +116,10 @@ func joinAmigaPath(parent, child string) string {
 }
 
 func (b *Builder) Build() error {
+	if err := ValidateFilename(b.label); err != nil {
+		return fmt.Errorf("invalid volume label: %w", err)
+	}
+
 	// Reserve system blocks
 	b.bitmap.AllocateSpecific(adf.RootBlock)
 	b.bitmap.AllocateSpecific(adf.BitmapBlock)
@@ -129,15 +133,40 @@ func (b *Builder) Build() error {
 }
 
 // allocateBlocks allocates n blocks and returns their block numbers
-func (b *Builder) allocateBlocks(n int) []uint32 {
+func (b *Builder) allocateBlocks(n int) ([]uint32, error) {
 	blocks := make([]uint32, n)
 	for i := range n {
-		blocks[i] = uint32(b.bitmap.AllocateNext())
+		blk := b.bitmap.AllocateNext()
+		if blk < 0 {
+			return nil, fmt.Errorf("disk full: cannot allocate block")
+		}
+		blocks[i] = uint32(blk)
 	}
-	return blocks
+	return blocks, nil
+}
+
+// countMissingDirs returns how many new directory blocks dirPath would need.
+func (b *Builder) countMissingDirs(dirPath string) int {
+	norm := normalizePath(dirPath)
+	if norm == "" {
+		return 0
+	}
+	count := 0
+	canon := ""
+	for _, part := range strings.Split(norm, "/") {
+		canon = canonicalPath(joinAmigaPath(canon, part))
+		if _, exists := b.entries[canon]; !exists {
+			count++
+		}
+	}
+	return count
 }
 
 func (b *Builder) Finalize() error {
+	if b.rootBlock == nil {
+		return fmt.Errorf("builder not initialized: call Build() first")
+	}
+
 	if err := b.rootBlock.WriteBlock(b.disk); err != nil {
 		return fmt.Errorf("failed to write rootblock: %w", err)
 	}
@@ -158,6 +187,9 @@ func (b *Builder) Save(filename string) error {
 // dirPath is "" for root, or a path like "S" or "Data/Levels".
 // Supports files up to disk capacity using extension blocks.
 func (b *Builder) AddFile(dirPath, name string, data []byte) error {
+	if b.rootBlock == nil {
+		return fmt.Errorf("builder not initialized: call Build() first")
+	}
 	if err := ValidateFilename(name); err != nil {
 		return err
 	}
@@ -171,6 +203,15 @@ func (b *Builder) AddFile(dirPath, name string, data []byte) error {
 			return fmt.Errorf("cannot add file %q: conflicts with existing directory %q", name, existing.actualPath)
 		}
 		return fmt.Errorf("duplicate file %q: conflicts with existing file %q", name, existing.actualPath)
+	}
+
+	chunks := SplitFileData(data)
+	numExtBlocks := RequiredExtensionBlocks(len(chunks))
+	newDirBlocks := b.countMissingDirs(dirPath)
+
+	totalBlocksNeeded := newDirBlocks + 1 + numExtBlocks + len(chunks)
+	if b.bitmap.CountFree() < totalBlocksNeeded {
+		return fmt.Errorf("disk full: need %d blocks for %s, only %d free", totalBlocksNeeded, name, b.bitmap.CountFree())
 	}
 
 	var parentBlock uint32
@@ -189,28 +230,25 @@ func (b *Builder) AddFile(dirPath, name string, data []byte) error {
 		actualDirPath = resolvedPath
 	}
 
-	var chunks [][]byte
-	if len(data) > 0 {
-		chunks = SplitFileData(data)
-	}
-	numExtBlocks := RequiredExtensionBlocks(len(chunks))
-
-	totalBlocksNeeded := 1 + numExtBlocks + len(chunks)
-	if b.bitmap.CountFree() < totalBlocksNeeded {
-		return fmt.Errorf("disk full: need %d blocks for %s, only %d free", totalBlocksNeeded, name, b.bitmap.CountFree())
-	}
-
 	headerBlockNum := b.bitmap.AllocateNext()
 	if headerBlockNum < 0 {
 		return fmt.Errorf("disk full: cannot allocate file header for %s", name)
 	}
 
-	extBlockNums := b.allocateBlocks(numExtBlocks)
-	dataBlockNums := b.allocateBlocks(len(chunks))
+	extBlockNums, err := b.allocateBlocks(numExtBlocks)
+	if err != nil {
+		return fmt.Errorf("failed to allocate extension blocks for %s: %w", name, err)
+	}
+	dataBlockNums, err := b.allocateBlocks(len(chunks))
+	if err != nil {
+		return fmt.Errorf("failed to allocate data blocks for %s: %w", name, err)
+	}
 
 	// Create file header
 	fh := NewFileHeader(uint32(headerBlockNum), parentBlock, name, uint32(len(data)))
-	fh.AssignDataBlocks(dataBlockNums, extBlockNums)
+	if err := fh.AssignDataBlocks(dataBlockNums, extBlockNums); err != nil {
+		return fmt.Errorf("failed to assign data blocks for %s: %w", name, err)
+	}
 	fh.HashChain = b.addHashEntry(parentDir, name, uint32(headerBlockNum))
 
 	if err := fh.WriteBlock(b.disk); err != nil {
@@ -271,6 +309,9 @@ func (b *Builder) getOrCreateDir(path string) (*DirBlock, error) {
 
 // resolveOrCreateDir gets or creates a directory case-insensitively and returns its DirBlock and actual path.
 func (b *Builder) resolveOrCreateDir(path string) (*DirBlock, string, error) {
+	if b.rootBlock == nil {
+		return nil, "", fmt.Errorf("builder not initialized: call Build() first")
+	}
 	normPath := normalizePath(path)
 	if normPath == "" {
 		return nil, "", nil
@@ -384,6 +425,9 @@ func (b *Builder) CreateStartupSequence(executableName string) error {
 // Symbolic links are followed with cycle detection.
 // Returns a list of added items (files and directories) for reporting.
 func (b *Builder) AddDirectory(sourcePath, destPath string, flatten bool) ([]string, error) {
+	if b.rootBlock == nil {
+		return nil, fmt.Errorf("builder not initialized: call Build() first")
+	}
 	info, err := os.Stat(sourcePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to access directory %s: %w", sourcePath, err)
