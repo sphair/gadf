@@ -90,29 +90,37 @@ func main() {
 		os.Exit(1)
 	}
 
-	if _, err := os.Stat(*inputFile); os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "Error: input file does not exist: %s\n", *inputFile)
+	inputInfo, err := os.Stat(*inputFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Error: input file does not exist: %s\n", *inputFile)
+		} else {
+			fmt.Fprintf(os.Stderr, "Error: cannot access input file '%s': %v\n", *inputFile, err)
+		}
+		os.Exit(1)
+	}
+	if inputInfo.IsDir() {
+		fmt.Fprintf(os.Stderr, "Error: input file '%s' is a directory\n", *inputFile)
+		os.Exit(1)
+	}
+	if !inputInfo.Mode().IsRegular() {
+		fmt.Fprintf(os.Stderr, "Error: input file '%s' is not a regular file\n", *inputFile)
 		os.Exit(1)
 	}
 
 	output := *outputFile
 	if output == "" {
-		base := filepath.Base(*inputFile)
-		ext := filepath.Ext(base)
-		if ext != "" {
-			base = strings.TrimSuffix(base, ext)
-		}
-		output = base + ".adf"
+		output = defaultStem(*inputFile) + ".adf"
+	}
+
+	if sameHostPath(output, *inputFile) {
+		fmt.Fprintf(os.Stderr, "Error: output ADF '%s' would overwrite input file '%s'\n", output, *inputFile)
+		os.Exit(1)
 	}
 
 	volumeLabel := *label
 	if volumeLabel == "" {
-		base := filepath.Base(*inputFile)
-		ext := filepath.Ext(base)
-		if ext != "" {
-			base = strings.TrimSuffix(base, ext)
-		}
-		volumeLabel = base
+		volumeLabel = defaultStem(*inputFile)
 	}
 
 	if runes := []rune(volumeLabel); len(runes) > adf.MaxFilenameLen {
@@ -162,9 +170,18 @@ func main() {
 		}
 
 		if info.IsDir() {
+			if isPathInsideDir(output, item) {
+				fmt.Fprintf(os.Stderr, "Error: output ADF '%s' cannot be inside included directory '%s'\n", output, item)
+				os.Exit(1)
+			}
+
 			destDir := ""
 			if !*flatten {
-				destDir = filepath.Base(item)
+				destDir, err = resolveDestDirName(item)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+					os.Exit(1)
+				}
 			}
 
 			if _, err := builder.AddDirectory(item, destDir, *flatten); err != nil {
@@ -172,6 +189,11 @@ func main() {
 				os.Exit(1)
 			}
 		} else {
+			if sameHostPath(output, item) {
+				fmt.Fprintf(os.Stderr, "Error: output ADF '%s' would overwrite included file '%s'\n", output, item)
+				os.Exit(1)
+			}
+
 			if err := builder.AddFileFromDisk("", item); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: failed to add file '%s': %v\n", item, err)
 				os.Exit(1)
@@ -203,6 +225,80 @@ func main() {
 
 	fmt.Println("ADF structure:")
 	fmt.Print(formatADFStructure(builder.GetDirectories(), builder.GetFileList()))
+}
+
+func defaultStem(inputPath string) string {
+	base := filepath.Base(inputPath)
+	ext := filepath.Ext(base)
+	if ext != "" && ext != base {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return base
+}
+
+func resolveDestDirName(dirPath string) (string, error) {
+	cleaned := filepath.Clean(dirPath)
+	base := filepath.Base(cleaned)
+	if base == "." || base == ".." || base == string(filepath.Separator) || base == "/" || base == "\\" {
+		abs, err := filepath.Abs(cleaned)
+		if err != nil {
+			return "", fmt.Errorf("cannot resolve directory '%s': %w", dirPath, err)
+		}
+		base = filepath.Base(abs)
+	}
+	if base == "." || base == ".." || base == string(filepath.Separator) || base == "/" || base == "\\" || strings.HasSuffix(base, ":") {
+		return "", fmt.Errorf("cannot derive Amiga directory name from root path '%s' (use -f to flatten)", dirPath)
+	}
+	return base, nil
+}
+
+func canonicalHostPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real, nil
+	}
+	// Output file may not exist yet; resolve symlinks on its parent directory
+	parent := filepath.Dir(abs)
+	if realParent, err := filepath.EvalSymlinks(parent); err == nil {
+		return filepath.Join(realParent, filepath.Base(abs)), nil
+	}
+	return abs, nil
+}
+
+func sameHostPath(a, b string) bool {
+	if infoA, errA := os.Stat(a); errA == nil {
+		if infoB, errB := os.Stat(b); errB == nil && os.SameFile(infoA, infoB) {
+			return true
+		}
+	}
+	ca, errA := canonicalHostPath(a)
+	cb, errB := canonicalHostPath(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	if filepath.Separator == '\\' {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func isPathInsideDir(filePath, dirPath string) bool {
+	cf, errF := canonicalHostPath(filePath)
+	cd, errD := canonicalHostPath(dirPath)
+	if errF != nil || errD != nil {
+		return false
+	}
+	rel, err := filepath.Rel(cd, cf)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func formatADFStructure(dirs, files []string) string {

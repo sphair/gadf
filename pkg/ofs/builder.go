@@ -243,6 +243,17 @@ func (b *Builder) AddFile(dirPath, name string, data []byte) error {
 }
 
 func (b *Builder) AddFileFromDisk(dirPath, diskPath string) error {
+	info, err := os.Stat(diskPath)
+	if err != nil {
+		return fmt.Errorf("failed to access file %s: %w", diskPath, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("cannot add directory %s as file", diskPath)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("unsupported non-regular file %s", diskPath)
+	}
+
 	data, err := os.ReadFile(diskPath)
 	if err != nil {
 		return fmt.Errorf("failed to read file %s: %w", diskPath, err)
@@ -369,55 +380,60 @@ func (b *Builder) CreateStartupSequence(executableName string) error {
 
 // AddDirectory adds all files from a directory recursively.
 // If flatten is true, all files are placed at destPath (flattening the structure).
-// If flatten is false, the directory structure is preserved.
+// If flatten is false, the directory structure is preserved (including empty directories).
+// Symbolic links are followed with cycle detection.
 // Returns a list of added items (files and directories) for reporting.
 func (b *Builder) AddDirectory(sourcePath, destPath string, flatten bool) ([]string, error) {
-	var added []string
-
-	destPath = normalizePath(destPath)
-
-	if flatten {
-		err := filepath.Walk(sourcePath, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-
-			if info.IsDir() {
-				return nil
-			}
-
-			if err := b.AddFileFromDisk(destPath, path); err != nil {
-				return err
-			}
-
-			baseName := filepath.Base(path)
-			if destPath == "" {
-				added = append(added, baseName)
-			} else {
-				added = append(added, joinAmigaPath(destPath, baseName))
-			}
-
-			return nil
-		})
-
-		if err != nil {
-			return added, fmt.Errorf("failed to walk directory %s: %w", sourcePath, err)
-		}
-	} else {
-		subAdded, err := b.addDirectoryRecursive(sourcePath, destPath)
-		if err != nil {
-			return nil, err
-		}
-		added = append(added, subAdded...)
+	info, err := os.Stat(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to access directory %s: %w", sourcePath, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", sourcePath)
 	}
 
+	destPath = normalizePath(destPath)
+	activeRealDirs := make(map[string]bool)
+
+	var added []string
+	if !flatten && destPath != "" {
+		_, existed := b.entries[canonicalPath(destPath)]
+		if _, err := b.getOrCreateDir(destPath); err != nil {
+			return nil, fmt.Errorf("failed to create directory %s: %w", destPath, err)
+		}
+		if !existed {
+			added = append(added, destPath+"/")
+		}
+	}
+
+	subAdded, err := b.walkDirectory(sourcePath, destPath, flatten, activeRealDirs)
+	if err != nil {
+		return added, err
+	}
+	added = append(added, subAdded...)
 	return added, nil
 }
 
-// addDirectoryRecursive is the internal recursive implementation
-func (b *Builder) addDirectoryRecursive(sourcePath, destPath string) ([]string, error) {
-	var added []string
+func resolveRealPath(p string) (string, error) {
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return filepath.Abs(p)
+	}
+	return filepath.Abs(real)
+}
 
+func (b *Builder) walkDirectory(sourcePath, destPath string, flatten bool, activeRealDirs map[string]bool) ([]string, error) {
+	realDir, err := resolveRealPath(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve directory %s: %w", sourcePath, err)
+	}
+	if activeRealDirs[realDir] {
+		return nil, fmt.Errorf("symlink loop detected at %s", sourcePath)
+	}
+	activeRealDirs[realDir] = true
+	defer delete(activeRealDirs, realDir)
+
+	var added []string
 	entries, err := os.ReadDir(sourcePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read directory %s: %w", sourcePath, err)
@@ -425,15 +441,22 @@ func (b *Builder) addDirectoryRecursive(sourcePath, destPath string) ([]string, 
 
 	for _, entry := range entries {
 		srcFilePath := filepath.Join(sourcePath, entry.Name())
+		info, err := os.Stat(srcFilePath)
+		if err != nil {
+			return added, fmt.Errorf("failed to access %s: %w", srcFilePath, err)
+		}
 
-		if entry.IsDir() {
-			subDestPath := joinAmigaPath(destPath, entry.Name())
-			if _, err := b.getOrCreateDir(subDestPath); err != nil {
-				return added, fmt.Errorf("failed to create directory %s: %w", subDestPath, err)
+		if info.IsDir() {
+			nextDest := destPath
+			if !flatten {
+				nextDest = joinAmigaPath(destPath, entry.Name())
+				if _, err := b.getOrCreateDir(nextDest); err != nil {
+					return added, fmt.Errorf("failed to create directory %s: %w", nextDest, err)
+				}
+				added = append(added, nextDest+"/")
 			}
-			added = append(added, subDestPath+"/")
 
-			subAdded, err := b.addDirectoryRecursive(srcFilePath, subDestPath)
+			subAdded, err := b.walkDirectory(srcFilePath, nextDest, flatten, activeRealDirs)
 			if err != nil {
 				return added, err
 			}
@@ -444,6 +467,7 @@ func (b *Builder) addDirectoryRecursive(sourcePath, destPath string) ([]string, 
 		if err := b.AddFileFromDisk(destPath, srcFilePath); err != nil {
 			return added, err
 		}
+
 		if destPath == "" {
 			added = append(added, entry.Name())
 		} else {

@@ -385,6 +385,76 @@ func TestGetFileListAndGetDirectoriesSortedAndCloned(t *testing.T) {
 	}
 }
 
+func TestAddDirectoryEmptyAndSymlinks(t *testing.T) {
+	t.Run("preserves empty directory when not flattened", func(t *testing.T) {
+		emptyDir := filepath.Join(t.TempDir(), "saves")
+		if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+
+		b := NewBuilder("TestDisk")
+		if err := b.Build(); err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+		if _, err := b.AddDirectory(emptyDir, "saves", false); err != nil {
+			t.Fatalf("AddDirectory failed: %v", err)
+		}
+		if err := b.Finalize(); err != nil {
+			t.Fatalf("Finalize failed: %v", err)
+		}
+
+		savesDir := b.directories["saves"]
+		if savesDir == nil {
+			t.Fatal("expected empty directory 'saves' to be created")
+		}
+		if !hashChainContainsBlock(t, b.disk, adf.RootBlock, HashName("saves"), savesDir.BlockNum) {
+			t.Fatal("expected 'saves' directory in root hash table on disk")
+		}
+	})
+
+	t.Run("follows symlinked directories and detects loops", func(t *testing.T) {
+		tmp := t.TempDir()
+		realTarget := filepath.Join(tmp, "real")
+		if err := os.MkdirAll(realTarget, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(realTarget, "item.txt"), []byte("ok"), 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		linkDir := filepath.Join(tmp, "linked")
+		if err := os.Symlink(realTarget, linkDir); err != nil {
+			t.Skipf("symlinks unavailable in test environment: %v", err)
+		}
+
+		for _, flatten := range []bool{false, true} {
+			b := NewBuilder("TestDisk")
+			if err := b.Build(); err != nil {
+				t.Fatalf("Build failed: %v", err)
+			}
+			dest := "linked"
+			if flatten {
+				dest = ""
+			}
+			if _, err := b.AddDirectory(linkDir, dest, flatten); err != nil {
+				t.Fatalf("AddDirectory(flatten=%v) on symlinked dir failed: %v", flatten, err)
+			}
+		}
+
+		// Create a symlink cycle inside realTarget and verify cycle detection
+		if err := os.Symlink(realTarget, filepath.Join(realTarget, "loop")); err != nil {
+			t.Skipf("nested symlink unavailable: %v", err)
+		}
+		b := NewBuilder("TestDisk")
+		if err := b.Build(); err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+		if _, err := b.AddDirectory(realTarget, "real", false); err == nil {
+			t.Fatal("expected symlink loop error, got nil")
+		}
+	})
+}
+
 func containsString(items []string, target string) bool {
 	return slices.Contains(items, target)
 }
